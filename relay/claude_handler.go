@@ -108,15 +108,16 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	var requestBody io.Reader
+	// 发给上游的请求体，上游报 thinking 签名错误时据此整流重发
+	var outboundJSON []byte
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if dumpSession.Enabled() {
-			if body, berr := storage.Bytes(); berr == nil {
-				dumpSession.SetRequest(body)
-			}
+		if body, berr := storage.Bytes(); berr == nil {
+			outboundJSON = body
+			dumpSession.SetRequest(body)
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
@@ -153,6 +154,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		defer closer.Close()
+		outboundJSON = jsonData
 		jsonData = nil
 		requestBody = body
 	}
@@ -171,6 +173,33 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		dumpSession.SetMeta(map[string]any{"stream": info.IsStream})
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			if isClaudeThinkingSignatureError(newAPIError) && outboundJSON != nil {
+				if rectified, changed, rerr := rectifyClaudeThinkingSignatures(outboundJSON); rerr == nil && changed {
+					logger.LogWarn(c, fmt.Sprintf("thinking signature rejected by channel #%d, resending once without historical thinking blocks: %s", info.ChannelId, newAPIError.Error()))
+					service.RequestPolicy(c).AddEvent(service.PolicyEvent{ChannelID: info.ChannelId, Status: newAPIError.StatusCode, ErrorSource: "upstream",
+						Decision: service.PolicyDecision{Action: "retry", Reason: "thinking_signature_rectified", Source: "relay"}})
+					dumpSession.SetMeta(map[string]any{"thinking_signature_rectified": true})
+					dumpSession.SetRequest(rectified)
+					retryBody, retryCloser, berr := relaycommon.NewOutboundJSONBody(rectified)
+					if berr != nil {
+						return types.NewError(berr, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+					}
+					defer retryCloser.Close()
+					resp, err = adaptor.DoRequest(c, info, retryBody)
+					if err != nil {
+						dumpSession.SetError("do_request_failed: " + err.Error())
+						return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+					}
+					httpResp = resp.(*http.Response)
+					info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+					newAPIError = nil
+					if httpResp.StatusCode != http.StatusOK {
+						newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+					}
+				}
+			}
+		}
+		if httpResp.StatusCode != http.StatusOK {
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			if newAPIError != nil {
