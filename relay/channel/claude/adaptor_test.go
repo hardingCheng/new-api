@@ -150,10 +150,10 @@ func TestConvertClaudeRequestForwardsThinkingBlockBinding(t *testing.T) {
 			wantThinking: `{"type":"adaptive","display":"summarized","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
 		},
 		{
-			name:         "suffix rendering between_tools does not carry block_binding",
+			name:         "suffix rendering disabled does not carry block_binding",
 			model:        "claude-sonnet-5-5-none",
 			thinking:     `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
-			wantThinking: `{"type":"between_tools"}`,
+			wantThinking: `{"type":"disabled"}`,
 		},
 		{
 			name:         "request without block_binding gets none",
