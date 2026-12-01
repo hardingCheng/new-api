@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -46,7 +47,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		)
 	}
 
-	adaptor, requestBody, closer, apiErr := PrepareResponsesRequest(c, info, responsesReq)
+	adaptor, requestBody, outboundJSON, closer, apiErr := PrepareResponsesRequest(c, info, responsesReq)
 	if apiErr != nil {
 		return apiErr
 	}
@@ -65,6 +66,34 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 
 		if httpResp.StatusCode != http.StatusOK {
 			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			// 回放的加密推理块绑定生成它的上游 organization，客户端换渠道后续接会把上一家的
+			// encrypted_content 原样回传，上游无法验证时返回 400。去掉了这些 reasoning item
+			// 再在同一渠道重发一次（客户的文字、工具调用、工具结果、参数都不改）。
+			if isResponsesEncryptedContentError(newAPIError) && len(outboundJSON) > 0 {
+				if rectified, changed, rerr := rectifyResponsesEncryptedContent(outboundJSON); rerr == nil && changed {
+					logger.LogWarn(c, fmt.Sprintf("encrypted reasoning content rejected by channel #%d, resending once without reasoning items: %s", info.ChannelId, newAPIError.Error()))
+					service.RequestPolicy(c).AddEvent(service.PolicyEvent{ChannelID: info.ChannelId, Status: newAPIError.StatusCode, ErrorSource: "upstream",
+						Decision: service.PolicyDecision{Action: "retry", Reason: "encrypted_content_rectified", Source: "relay"}})
+					retryBody, retryCloser, berr := relaycommon.NewOutboundJSONBody(rectified)
+					if berr != nil {
+						return types.NewError(berr, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+					}
+					defer retryCloser.Close()
+					resp, err = adaptor.DoRequest(c, info, retryBody)
+					if err != nil {
+						return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+					}
+					httpResp = resp.(*http.Response)
+					info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
+					newAPIError = nil
+					if httpResp.StatusCode != http.StatusOK {
+						newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+					}
+				}
+			}
+		}
+
+		if httpResp.StatusCode != http.StatusOK {
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError
