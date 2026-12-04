@@ -94,6 +94,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 
 		if httpResp.StatusCode != http.StatusOK {
+			// 临时诊断：上游报 "Missing namespace for function_call" 时留一份
+			// 入站/出站请求体的结构摘要，开关关闭时不写任何东西。
+			if isNamespaceValidationError(newAPIError) {
+				dumpNamespaceFailure(c, info, outboundJSON, newAPIError)
+			}
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError
