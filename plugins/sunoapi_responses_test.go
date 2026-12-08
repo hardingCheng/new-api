@@ -19,11 +19,16 @@ func TestSunoResponsesProtocol(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("claims both Suno models", func(t *testing.T) {
-		for _, model := range plugin.Meta.Models {
+		for _, model := range []string{"suno_music", "suno_lyrics"} {
 			binding, found := registry.Generation().LookupEndpoint("POST", "/v1/responses", model)
 			require.True(t, found, model)
 			assert.Same(t, plugin, binding.Plugin)
 			assert.Equal(t, "openai_responses", binding.Protocol)
+		}
+		// Extended actions only exist on the native /suno/submit route.
+		for _, model := range []string{"suno_stems", "suno_concat", "suno_sound"} {
+			_, found := registry.Generation().LookupEndpoint("POST", "/v1/responses", model)
+			assert.False(t, found, model)
 		}
 	})
 
@@ -243,5 +248,83 @@ func TestSunoResponsesProtocol(t *testing.T) {
 		var text string
 		require.NoError(t, common.Unmarshal(events.Events[0].Data, &text))
 		assert.Contains(t, text, "Sea lyrics")
+	})
+
+	t.Run("maps every native action to its billed model", func(t *testing.T) {
+		cases := []struct {
+			action string
+			model  string
+			body   map[string]any
+		}{
+			{"MUSIC", "suno_music", map[string]any{"prompt": "x"}},
+			{"MUSIC", "suno_sound", map[string]any{"prompt": "x", "task": " Sound "}},
+			{"LYRICS", "suno_lyrics", map[string]any{"prompt": "x"}},
+			{"STEMS", "suno_stems", map[string]any{"clip_id": "clip-1"}},
+			{"STEMS-BY-URL", "suno_stems-by-url", map[string]any{"url": "https://up.example/a.mp3"}},
+			{"STEMS-ALL", "suno_stems-all", map[string]any{"clip_id": "clip-1"}},
+			{"CONCAT", "suno_concat", map[string]any{"continue_clip_id": "clip-1"}},
+			{"PERSONA", "suno_persona", map[string]any{"clip_id": "clip-1"}},
+			{"UPSAMPLE-TAGS", "suno_upsample-tags", map[string]any{"tags": "pop"}},
+		}
+		for _, tc := range cases {
+			value, callErr := plugin.Engine.CallPath(t.Context(), "native", []string{"decodeSubmit"}, map[string]any{
+				"params": map[string]any{"action": tc.action},
+				"body":   map[string]any{"kind": "json", "value": tc.body},
+			})
+			require.NoError(t, callErr, tc.action)
+			decoded := decodeMap(t, value)
+			assert.Equal(t, tc.model, decoded["model"], tc.action)
+			assert.Equal(t, tc.action, decoded["action"], tc.action)
+		}
+	})
+
+	t.Run("rejects native submissions missing required fields", func(t *testing.T) {
+		cases := []struct {
+			action string
+			body   map[string]any
+		}{
+			{"STEMS", map[string]any{}},
+			{"STEMS-ALL", map[string]any{}},
+			{"STEMS-BY-URL", map[string]any{}},
+			{"CONCAT", map[string]any{}},
+			{"PERSONA", map[string]any{}},
+			{"UPSAMPLE-TAGS", map[string]any{}},
+			{"UNKNOWN", map[string]any{"prompt": "x"}},
+			{"MUSIC", map[string]any{"prompt": "x", "task": "bogus"}},
+		}
+		for _, tc := range cases {
+			_, callErr := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+				"params":      map[string]any{"action": tc.action},
+				"requestBody": tc.body,
+				"apiKey":      "sk-test",
+				"baseUrl":     "https://upstream.example",
+			})
+			require.Error(t, callErr, tc.action)
+		}
+	})
+
+	t.Run("returns an immediate result for a synchronous lyrics answer", func(t *testing.T) {
+		value, callErr := plugin.Engine.Call(t.Context(), "parseSubmitResponse", map[string]any{
+			"params": map[string]any{"action": "LYRICS"},
+		}, map[string]any{"status": 200, "body": map[string]any{
+			"code": float64(200), "msg": "操作成功", "data": map[string]any{"taskBatchId": "batch-1", "lyric": "[Verse]\nhello"},
+		}})
+		require.NoError(t, callErr)
+		parsed := decodeMap(t, value)
+		assert.Equal(t, "", parsed["taskId"])
+		immediate, ok := parsed["immediate"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "SUCCESS", immediate["status"])
+		taskData, ok := parsed["taskData"].(map[string]any)
+		require.True(t, ok)
+
+		rendered, renderErr := plugin.Engine.CallPath(t.Context(), "native", []string{"renderSubmit"}, map[string]any{
+			"params": map[string]any{"action": "LYRICS"},
+		}, map[string]any{"task_id": "task-public", "data": taskData})
+		require.NoError(t, renderErr)
+		envelope := decodeMap(t, rendered)
+		result, ok := envelope["data"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "[Verse]\nhello", result["lyric"])
 	})
 }
