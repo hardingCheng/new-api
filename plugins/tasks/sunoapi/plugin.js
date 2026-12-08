@@ -280,10 +280,12 @@ export function parseSubmitResponse(ctx, resp) {
   if (data && typeof data === "object" && !Array.isArray(data)) {
     const taskId = trimmed(data.task_id || data.taskId || data.id);
     if (taskId) return { taskId: taskId, taskData: { message: message } };
-    // Synchronous actions (lyrics) answer with the result itself and never
-    // create an upstream task; render the payload back through the presenter.
+    // Synchronous actions (lyrics, tag proposals) answer with the result and
+    // never create a pollable task. The host still requires a non-empty task id,
+    // so the upstream batch id takes that role; the result is delivered once in
+    // the submit response.
     return {
-      taskId: "",
+      taskId: trimmed(data.taskBatchId || data.batch_id || data.batchId),
       taskData: { message: message, result: data },
       immediate: { status: "SUCCESS" },
     };

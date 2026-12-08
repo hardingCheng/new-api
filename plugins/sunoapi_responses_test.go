@@ -333,7 +333,9 @@ func TestSunoResponsesProtocol(t *testing.T) {
 		}})
 		require.NoError(t, callErr)
 		parsed := decodeMap(t, value)
-		assert.Equal(t, "", parsed["taskId"])
+		// The host rejects an empty task id even for immediate results, so the
+		// upstream batch id doubles as the public task id.
+		assert.Equal(t, "batch-1", parsed["taskId"])
 		immediate, ok := parsed["immediate"].(map[string]any)
 		require.True(t, ok)
 		assert.Equal(t, "SUCCESS", immediate["status"])
