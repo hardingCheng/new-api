@@ -224,20 +224,22 @@ function validateAndNormalize(ctx) {
     if (task) body.task = task;
   } else if (action === "LYRICS") {
     if (!body.prompt) throw new Error("prompt_empty");
-  } else if (
-    action === "STEMS" ||
-    action === "STEMS-ALL" ||
-    action === "PERSONA"
-  ) {
+  } else if (action === "STEMS" || action === "STEMS-ALL") {
     if (!trimmed(body.clip_id)) throw new Error("clip_id_required");
   } else if (action === "STEMS-BY-URL") {
     if (!trimmed(body.url)) throw new Error("url_required");
   } else if (action === "CONCAT") {
     if (!trimmed(body.continue_clip_id))
       throw new Error("continue_clip_id_required");
+  } else if (action === "PERSONA") {
+    if (!trimmed(body.clip_id)) throw new Error("clip_id_required");
+    const start = Number(body.vocal_start_s);
+    const end = Number(body.vocal_end_s);
+    if (!isFinite(start) || !isFinite(end))
+      throw new Error("vocal_range_required");
+    if (end <= start) throw new Error("vocal_range_invalid");
   } else if (action === "UPSAMPLE-TAGS") {
-    if (!trimmed(body.tags) && !trimmed(body.prompt))
-      throw new Error("tags_required");
+    if (!trimmed(body.original_tags)) throw new Error("original_tags_required");
   }
   return { action: action, body: body };
 }

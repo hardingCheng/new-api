@@ -288,7 +288,10 @@ func TestSunoResponsesProtocol(t *testing.T) {
 			{"STEMS-BY-URL", map[string]any{}},
 			{"CONCAT", map[string]any{}},
 			{"PERSONA", map[string]any{}},
+			{"PERSONA", map[string]any{"clip_id": "clip-1"}},
+			{"PERSONA", map[string]any{"clip_id": "clip-1", "vocal_start_s": 30, "vocal_end_s": 10}},
 			{"UPSAMPLE-TAGS", map[string]any{}},
+			{"UPSAMPLE-TAGS", map[string]any{"tags": "pop"}},
 			{"UNKNOWN", map[string]any{"prompt": "x"}},
 			{"MUSIC", map[string]any{"prompt": "x", "task": "bogus"}},
 		}
@@ -300,6 +303,25 @@ func TestSunoResponsesProtocol(t *testing.T) {
 				"baseUrl":     "https://upstream.example",
 			})
 			require.Error(t, callErr, tc.action)
+		}
+	})
+
+	t.Run("accepts persona and tag proposals with upstream required fields", func(t *testing.T) {
+		cases := []struct {
+			action string
+			body   map[string]any
+		}{
+			{"PERSONA", map[string]any{"clip_id": "clip-1", "vocal_start_s": 0, "vocal_end_s": 30}},
+			{"UPSAMPLE-TAGS", map[string]any{"original_tags": "pop, piano"}},
+		}
+		for _, tc := range cases {
+			_, callErr := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+				"params":      map[string]any{"action": tc.action},
+				"requestBody": tc.body,
+				"apiKey":      "sk-test",
+				"baseUrl":     "https://upstream.example",
+			})
+			require.NoError(t, callErr, tc.action)
 		}
 	})
 
